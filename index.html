@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Bio-Code Scanner</title>
+<style>
+  body{font-family: Arial, Helvetica, sans-serif; max-width:900px;margin:12px auto;padding:12px;}
+  h1{font-size:22px;text-align:center;}
+  #video{max-width:100%;border:1px solid #ccc;background:#000;}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;}
+  button,input{padding:8px;border:1px solid #888;border-radius:6px;}
+  #resultList{margin-top:12px;}
+  li{margin:6px 0;padding:6px;border:1px dashed #bbb;border-radius:6px;}
+  .small{font-size:13px;color:#555}
+  header img{height:60px;display:block;margin:0 auto 10px;}
+</style>
+</head>
+<body>
+<header>
+<img src="logo.png" alt="Bio Scanner Logo">
+<h1>Bio-Code Scanner</h1>
+</header>
+<p class="small">📷 Nimm ein Foto oder scanne direkt mit der Kamera. Unterstützt Barcodes/QR/Text (z. B. Bio‑Code, Artikelnummer).</p>
+
+<div class="row">
+  <div style="flex:1 1 320px;">
+    <video id="video" autoplay muted playsinline></video>
+    <div style="margin-top:6px;">
+      <button id="startCam">Start Kamera</button>
+      <button id="stopCam" disabled>Stop Kamera</button>
+      <button id="takePhoto" disabled>Foto aufnehmen</button>
+    </div>
+  </div>
+
+  <div style="flex:0 0 260px;">
+    <div style="margin-bottom:6px;">
+      <label for="fileInput">Foto hochladen:</label><br>
+      <input id="fileInput" type="file" accept="image/*">
+    </div>
+    <canvas id="canvas" style="display:none;"></canvas>
+    <div style="margin-top:6px;">
+      <button id="scanImage">Scan hochgeladenes Foto</button>
+    </div>
+    <p id="status" class="small"></p>
+  </div>
+</div>
+
+<h3>📋 Gescannte Einträge</h3>
+<ul id="resultList"></ul>
+<div class="row">
+  <button id="clear">Löschen</button>
+  <button id="export">Exportiere CSV</button>
+</div>
+
+<script src="https://unpkg.com/@zxing/library@0.18.6/umd/index.min.js"></script>
+<script>
+const codeReader = new ZXing.BrowserMultiFormatReader();
+const video = document.getElementById('video');
+const startCam = document.getElementById('startCam');
+const stopCam = document.getElementById('stopCam');
+const takePhoto = document.getElementById('takePhoto');
+const fileInput = document.getElementById('fileInput');
+const scanImageBtn = document.getElementById('scanImage');
+const canvas = document.getElementById('canvas');
+const status = document.getElementById('status');
+const resultList = document.getElementById('resultList');
+const clearBtn = document.getElementById('clear');
+const exportBtn = document.getElementById('export');
+
+let stream = null;
+let scanned = JSON.parse(localStorage.getItem('bio_scanner_items')||'[]');
+renderList();
+
+startCam.addEventListener('click', async ()=>{
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    video.srcObject = stream;
+    startCam.disabled = true;
+    stopCam.disabled = false;
+    takePhoto.disabled = false;
+    status.textContent = 'Kamera läuft — ready to scan.';
+  }catch(e){ status.textContent = 'Kamera Fehler: '+e.message; }
+});
+
+stopCam.addEventListener('click', ()=>{
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; }
+  video.srcObject = null;
+  startCam.disabled = false;
+  stopCam.disabled = true;
+  takePhoto.disabled = true;
+  status.textContent = 'Kamera gestoppt.';
+});
+
+takePhoto.addEventListener('click', ()=>{
+  if(!stream){ status.textContent='Kamera nicht aktiv.'; return; }
+  const w = video.videoWidth, h = video.videoHeight;
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video,0,0,w,h);
+  scanCanvasForCode();
+});
+
+fileInput.addEventListener('change', (e)=>{
+  if(e.target.files && e.target.files[0]){
+    const reader = new FileReader();
+    reader.onload = ()=>{
+      const img = new Image();
+      img.onload = ()=>{
+        canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img,0,0);
+        status.textContent = 'Bild geladen — klicke "Scan hochgeladenes Foto".';
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(e.target.files[0]);
+  }
+});
+
+scanImageBtn.addEventListener('click', ()=>{
+  if(!canvas.width){ status.textContent='Kein Bild im Canvas. Lade ein Foto oder nimm ein Foto mit der Kamera.'; return; }
+  scanCanvasForCode();
+});
+
+function scanCanvasForCode(){
+  status.textContent = 'Scanne...';
+  try{
+    codeReader.decodeFromCanvas(canvas).then(result => {
+      if(result && result.text){
+        status.textContent = 'Gefunden: '+result.text;
+        addScanned(result.text, result.barcodeFormat || 'unknown');
+      } else {
+        status.textContent = 'Kein Code gefunden.';
+      }
+    }).catch(err=>{
+      status.textContent = 'Nicht erkannt: ' + (err && err.message ? err.message : err);
+    });
+  }catch(e){ status.textContent = 'Scanner Fehler: '+e.message; }
+}
+
+function addScanned(text, type){
+  const time = new Date().toISOString();
+  scanned.unshift({text, type, time});
+  localStorage.setItem('bio_scanner_items', JSON.stringify(scanned.slice(0,1000)));
+  renderList();
+}
+
+function renderList(){
+  resultList.innerHTML = '';
+  if(scanned.length===0){ resultList.innerHTML = '<li class="small">Noch nichts gescannt.</li>'; return; }
+  scanned.forEach((it, idx) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<strong>${escapeHtml(it.text)}</strong><div class="small">Format: ${escapeHtml(it.type)} • ${new Date(it.time).toLocaleString()}</div>`;
+    const btn = document.createElement('button');
+    btn.textContent = 'Entfernen';
+    btn.style.marginLeft='8px';
+    btn.onclick = ()=>{ scanned.splice(idx,1); localStorage.setItem('bio_scanner_items', JSON.stringify(scanned)); renderList(); };
+    li.appendChild(btn);
+    resultList.appendChild(li);
+  });
+}
+
+clearBtn.addEventListener('click', ()=>{ if(confirm('Alle Einträge löschen?')){ scanned=[]; localStorage.removeItem('bio_scanner_items'); renderList(); status.textContent='Gelöscht.';} });
+exportBtn.addEventListener('click', ()=>{
+  if(scanned.length===0){ alert('Keine Einträge zum Exportieren.'); return; }
+  const rows = [['text','type','time']].concat(scanned.map(s=>[s.text,s.type,s.time]));
+  const csv = rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'bio_scanner_export.csv'; document.body.appendChild(a); a.click(); a.remove();
+});
+
+function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+</script>
+</body>
+</html>
